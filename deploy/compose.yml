@@ -1,7 +1,7 @@
 # stock-guide 배포 정의. CD(.github/workflows/cd.yml)가 대상 서버의 러너에서 실행한다.
 # DB는 공용 스택(~/postgres, shared-postgres)을 쓴다. 이 파일에 PostgreSQL을 넣지 않는다.
 # 배포 대상 서버는 모두 ${HOME}/postgres/stock_guide.env 를 둔다.
-# 롤백: docs/specs/2026-10-23-skeleton-ci-cd-design.md 의 "롤백 절차"를 따른다.
+# 롤백: bombo-lab/deployview 저장소의 operate 작업을 실행한다.
 name: stock-guide
 
 services:
@@ -9,6 +9,9 @@ services:
     image: stock-guide-api:${IMAGE_TAG:-latest}
     container_name: stock-guide-api
     restart: unless-stopped
+    environment:
+      # 메모리가 부족하면 고장 난 채 남지 않고 종료한다. 도커가 다시 띄운다.
+      JAVA_TOOL_OPTIONS: "-XX:+ExitOnOutOfMemoryError"
     env_file: ${HOME}/postgres/stock_guide.env
     ports:
       - "127.0.0.1:8080:8080"
@@ -25,6 +28,9 @@ services:
     image: stock-guide-scheduler:${IMAGE_TAG:-latest}
     container_name: stock-guide-scheduler
     restart: unless-stopped
+    environment:
+      # 메모리가 부족하면 고장 난 채 남지 않고 종료한다. 도커가 다시 띄운다.
+      JAVA_TOOL_OPTIONS: "-XX:+ExitOnOutOfMemoryError"
     env_file: ${HOME}/postgres/stock_guide.env
     mem_limit: 384m
     networks: [svc_stock_guide]
