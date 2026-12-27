@@ -91,65 +91,45 @@ deploy/compose.yml         # api, scheduler만. DB 없음
 
 ## CD (`cd.yml`)
 
-- 실행: 수동 실행(`workflow_dispatch`)만. 입력 `server`로 배포 대상 서버를 고른다 (현재 `homeserver` 하나)
+- 실행: 수동 실행(`workflow_dispatch`)만. 입력 `server`로 서버를, `service`로 서비스 하나를 고른다. `expected_sha`를 넣으면 커밋이 다를 때 배포를 멈춘다
 - 러너: `<server>` 라벨. 서버마다 그 이름을 라벨로 단 러너를 둔다
-- 동시 실행 방지: `concurrency: deploy-<server>`, 진행 중 배포는 취소하지 않는다
+- 동시 실행 방지: `concurrency: deploy-<server>-<service>`, 진행 중 배포는 취소하지 않는다
 - 단계
   1. `build` 스테이지(`./gradlew build`)를 다시 돌린다 (수동 실행은 main이 아닌 브랜치에서도 가능하다).
-  2. api, scheduler 이미지를 커밋 SHA 태그와 `latest` 태그로 빌드한다.
-  3. `deploy/compose.yml`로 `docker compose up -d --wait`를 실행한다.
-  4. 두 컨테이너가 healthy가 될 때까지 기다린다. 제한 시간 안에 안 되면 실패로 끝낸다.
-- 롤백: 아래 "롤백 절차"를 따른다. 자동 롤백은 범위에 없다.
+  2. 고른 서비스의 이미지를 커밋 SHA 태그와 `latest` 태그로 빌드한다.
+  3. 서버의 `deployctl deploy`가 고른 서비스의 컨테이너만 바꾼다.
+  4. 180초 안에 healthy가 되지 않으면 `deployctl`이 직전 버전으로 되돌리고 실패로 끝낸다.
+- 롤백: 아래 "롤백 절차"를 따른다. 배포가 실패하면 자동으로 되돌린다.
 - 서버 추가: 러너를 서버 이름 라벨로 등록하고, `cd.yml`의 `server` 선택지에 이름을 더한다.
 
 ## 롤백 절차
 
-되돌릴 커밋을 `<SHA>`라 한다. 그 커밋으로 배포에 성공했던 CD 실행이 있어야 한다.
+되돌릴 커밋을 `<SHA>`(40자리)라 한다. `deployctl`은 서비스마다 최근 5개 버전의 이미지와 compose 파일을 서버에 보관한다.
 
-### A. 이전 CD 실행을 다시 실행한다 (기본)
+### A. 보관한 버전으로 되돌린다 (기본)
 
-재실행은 원래 실행의 커밋과 입력(`server`)을 그대로 쓴다. 테스트, 이미지 빌드, healthcheck까지 같은 검증을 거친다.
+GitHub의 `bombo-lab/deployview` 저장소에서 `operate` 작업을 실행한다. 서비스와 `<SHA>`를 고른다. 고른 서비스만 바뀐다.
 
-```bash
-gh run list --repo bombo-lab/STOCK_GUIDE --workflow cd --status success \
-  --json databaseId,headSha,createdAt,displayTitle
-gh run rerun <실행 ID> --repo bombo-lab/STOCK_GUIDE
-```
-
-GitHub 화면에서는 Actions → cd → 해당 실행 → Re-run all jobs.
-GitHub는 첫 실행 후 30일이 지난 실행을 다시 실행할 수 없다. 이때는 B나 C를 쓴다.
-
-### B. 서버에서 직접 이전 이미지로 띄운다
-
-GitHub를 쓸 수 없을 때 쓴다. `<SHA>` 태그 이미지가 서버에 남아 있어야 한다.
+GitHub를 쓸 수 없으면 서버에서 직접 실행한다.
 
 ```bash
-# 1. 이미지가 남아 있는지 확인
-docker image ls stock-guide-api; docker image ls stock-guide-scheduler
-
-# 2. compose 파일은 그 커밋의 것을 받는다.
-#    러너의 _work 체크아웃은 다음 잡이 덮어쓰므로 쓰지 않는다.
-mkdir -p ~/tmp
-curl -fsSL "https://raw.githubusercontent.com/bombo-lab/STOCK_GUIDE/<SHA>/deploy/compose.yml" -o ~/tmp/sg-rollback.yml
-
-# 3. 띄우고 healthy까지 기다린다
-IMAGE_TAG=<SHA> docker compose -f ~/tmp/sg-rollback.yml up -d --wait --wait-timeout 180
-docker compose -f ~/tmp/sg-rollback.yml ps
+~/deploy/bin/deployctl rollback stock-guide-api --version <SHA>
 ```
 
-### C. 이미지도 없고 재실행 기한도 지났을 때
+### B. 보관하지 않은 버전으로 되돌린다
 
-`<SHA>`를 가리키는 브랜치를 만들고 그 브랜치로 CD를 수동 실행한다.
+`<SHA>`를 가리키는 브랜치를 만들고 그 브랜치로 CD를 수동 실행한다. `<SHA>`의 `cd.yml`에 `service` 입력이 있어야 한다.
+그보다 오래된 버전은 `git revert`로 되돌린 커밋을 main에 병합하고 배포한다.
 
 ```bash
 git push origin <SHA>:refs/heads/rollback/<SHA 앞 7자리>
-gh workflow run cd --repo bombo-lab/STOCK_GUIDE --ref rollback/<SHA 앞 7자리> -f server=<서버>
+gh workflow run cd --repo bombo-lab/STOCK_GUIDE --ref rollback/<SHA 앞 7자리> -f server=<서버> -f service=stock-guide-api
 ```
 
 ### 롤백 후 확인과 주의
 
 - `curl -s 127.0.0.1:8080/actuator/health/readiness`가 `{"status":"UP"}`이어야 한다.
-- B로 롤백하면 `latest` 태그는 여전히 롤백 전 이미지를 가리킨다.
+- A로 롤백하면 `latest` 태그는 여전히 롤백 전 이미지를 가리킨다.
   그 뒤에 `IMAGE_TAG` 없이 `docker compose up`을 하면 롤백 전 버전이 다시 뜬다.
 - 공용 DB(`shared-postgres`)는 어떤 방법으로도 재시작되지 않는다. compose 파일에 DB가 없다.
 
@@ -186,4 +166,3 @@ gh workflow run cd --repo bombo-lab/STOCK_GUIDE --ref rollback/<SHA 앞 7자리>
 - 기능 코드 (수집, 집계, 점수화, 로그인)
 - 공개 도메인, 리버스 프록시, HTTPS
 - 프론트엔드 레포와 그 러너
-- 자동 롤백
